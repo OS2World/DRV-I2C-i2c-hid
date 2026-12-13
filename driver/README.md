@@ -88,3 +88,26 @@ The controller list now covers the Intel LPSS I2C controllers from the Linux `in
 SPT-H), Kaby Lake-H, Comet Lake, Cannon Lake, Ice Lake, Lakefield, Tiger Lake, Alder Lake, Raptor Lake-S, Meteor Lake and
 Arrow Lake-H. Only 8086:9D60..9D65 has been verified on hardware; the others are expected to work. The Atom-class parts
 (Apollo/Gemini/Broxton, Jasper Lake, Elkhart Lake) and the newest generations are not included yet. The PCI bus is walked once.
+
+## 0.0.9 - HP Victus 15 / ELAN0788 support (from Elbert Pol's ELANTP driver)
+
+Elbert Pol (TeLLie) wrote a similar driver (ELANTP.SYS + ELANMOU.SYS v0.17) for an HP Victus 15-fa0000 (Alder Lake-P,
+controller 8086:51E8 at 00:15.0, ELAN0788 touchpad 04F3:321A at I2C address 0x15, HID descriptor register 1) and shared its
+logs and notes. Nothing was copied from his code; what his logs showed was added here:
+
+- **`/BAR:xxxxxxxx`** - on that machine the firmware leaves BAR0 of the I2C controller at 0. The driver now assigns the given
+  32-bit address (4 KB aligned, free in the memory map; `80800000` worked there) to any controller whose BAR0 is 0 or above
+  4 GB, and adds 1000h for each further one. Without the switch it logs that BAR0 is unassigned.
+- **LPSS reset release** now writes 7 (FUNC | IDMA, as Linux does) instead of 3. 3 was enough on Sunrise Point.
+- **I2C timing.** The fast-mode (400 kHz) counts the firmware left are used if they look sane (each >= 8, sum 150..1000);
+  otherwise the driver falls back to standard mode with counts 1000/1200 (about 45..98 kHz for a 100..216 MHz clock).
+  `/S` forces the standard-mode timing.
+- **`/GPIO:base:pad`** - read a touchpad report only while the interrupt pad's RX state is low (PADCFG DW0 bit 1), as ELANTP
+  does; blind reads can return stale duplicate reports. `base` is the GPIO community address in hex, `pad` is decimal (the pad
+  number within that community). PADCFG is found at PADBAR (community register 0Ch) + pad * 16. HP Victus 15: `/GPIO:FD6A0000:71`.
+  Without the switch the driver reads blindly, as before.
+- The ELAN descriptor (from his logs) is in the host tests: mouse mode report ID 1 (buttons, dX, dY) decodes with the existing decoder.
+
+HP Victus 15 example: `DEVICE=C:\I2CTP.SYS /BAR:80800000 /GPIO:FD6A0000:71`. Do not load ELANTP/ELANMOU at the same time.
+Not tested here (no such machine): the Victus path is verified only through the host tests and his logs; the Latitude 7390
+path changed too (reset value, timing check) and needs a re-test.

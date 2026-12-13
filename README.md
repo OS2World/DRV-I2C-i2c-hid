@@ -35,6 +35,12 @@ address, `/R:xxxx` only this HID descriptor register, `/I:xx` use IRQ xx for the
 interrupt's GPIO pad: group number and pad number as in the low 24 bits of the ACPI value `GPLI` of the touch device (Sunrise Point-LP; groups 0 A, 1 B,
 2 C, 3 D, 4 E, 5 F, 6 G, 7 GPD). Both are needed for interrupt mode (Lenovo Miix 510: `/I:1F /G:040007`, pad GPP_E7), `/P2` alternate absolute-packet layout. The log is readable with `TYPE \DEV\I2CTP$` (also on COM1).
 
+## Contributors and tested machines
+
+- Dell Latitude 7390 (Sunrise Point-LP, Alps 044E:120A touchpad, Wacom 056A:4840 touch screen) - main development machine.
+- HP Victus 15-fa0000 (Alder Lake-P 8086:51E8, ELAN0788 04F3:321A touchpad): support added in 0.0.9 from the logs and notes
+  of Elbert Pol (TeLLie), who wrote a similar driver (ELANTP/ELANMOU). Not yet tested with this driver.
+
 ## Other hardware
 
 Much of the code is hardware-independent (I2C-HID protocol, HID parsing, mouse and touch decoding, the `MOUSE$` injection,

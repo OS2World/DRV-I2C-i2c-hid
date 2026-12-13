@@ -36,6 +36,7 @@ static void finish_write(void)
     if (wlen == 4 && wbuf[0] == 0x23 && wbuf[3] == 0x01) reset_pending = 1;
 }
 
+static u32 con_w, ss_h_w, rst_w, fs_h = 0x75, fs_l = 0xA0;
 static u32 rd(void *c, u16 o)
 {
     (void)c;
@@ -47,7 +48,7 @@ static u32 rd(void *c, u16 o)
     case DW_IC_TX_ABRT_SOURCE: return abrt_src;
     case DW_IC_CLR_TX_ABRT: abrt = 0; abrt_src = 0; return 0;
     case DW_IC_DATA_CMD: return rxh < rxn ? rx[rxh++] : 0;
-    case DW_IC_FS_SCL_HCNT: return 0x75; case DW_IC_FS_SCL_LCNT: return 0xA0;
+    case DW_IC_FS_SCL_HCNT: return fs_h; case DW_IC_FS_SCL_LCNT: return fs_l;
     default: return 0;
     }
 }
@@ -56,11 +57,13 @@ static void wr(void *c, u16 o, u32 v)
 {
     (void)c;
     switch (o) {
+    case DW_IC_CON: con_w = v; break;
+    case DW_IC_SS_SCL_HCNT: ss_h_w = v; break;
     case DW_IC_ENABLE:
         enabled = v & 1; if (!enabled) { rxn = rxh = 0; wlen = 0; }
         break;
     case DW_IC_TAR: tar = v; break;
-    case LPSS_PRIV_RESETS: in_reset = (v & 3) != 3; break;
+    case LPSS_PRIV_RESETS: rst_w = v; in_reset = (v & 3) != 3; break;
     case DW_IC_DATA_CMD:
         tx_cmds++;
         if (!enabled || in_reset || tar != SLAVE) { abrt = 1; abrt_src = 1; break; }
@@ -81,10 +84,19 @@ static void ud(void *c, u32 us) { (void)c; (void)us; }
 int main(void)
 {
     struct hal h; struct hid_dev dev; u8 rd_[64], rep[16]; int n, i, fails = 0;
+    memset(&h, 0, sizeof h);
     h.rd = rd; h.wr = wr; h.udelay = ud; h.ctx = 0; h.abrt_src = 0;
 
     if (dw_init(&h) != DW_OK) { puts("FAIL dw_init"); return 1; }
     puts("dw_init ok");
+    if (rst_w != 7) { puts("FAIL: LPSS reset release should write 7"); fails++; }
+    if ((con_w & 0x06) != 0x04) { puts("FAIL: sane firmware counts should keep fast mode"); fails++; }
+    fs_h = 0; fs_l = 0;                                  /* controller the firmware never set up (Alder Lake laptop) */
+    dw_init(&h);
+    if ((con_w & 0x06) != 0x02 || ss_h_w != 1000) { puts("FAIL: unset counts should fall back to standard speed 1000/1200"); fails++; }
+    fs_h = 0x75; fs_l = 0xA0; h.slow = 1; dw_init(&h);
+    if ((con_w & 0x06) != 0x02) { puts("FAIL: /S should force standard speed"); fails++; }
+    h.slow = 0; dw_init(&h);
     if (hid_open(&dev, &h, SLAVE, 0x20) != HID_OK) { puts("FAIL hid_open"); return 1; }
     printf("HID vid=%04X pid=%04X in_reg=%04X max_in=%u rpt_len=%u\n",
            dev.d.vendor, dev.d.product, dev.d.in_reg, dev.d.max_in, dev.d.rpt_desc_len);

@@ -35,6 +35,10 @@ static UCHAR          g_penlog, g_penflags = 0xFF;   /* pen reports logged so fa
 static USHORT         g_pn;                  /* reports drained in the current poll (statistics) */
 static UCHAR           g_rx0, g_is0;          /* GPP_E7 level (1 = idle high) and GPI_IS bit, sampled before each poll */
 static USHORT          g_lowpolls, g_ispolls;  /* polls (since the last stat line) that saw the line low / the status bit set */
+static ULONG          g_bar_base;             /* /BAR:xxxxxxxx - address for controllers whose BAR0 is unassigned */
+static ULONG          g_gpio_base;            /* /GPIO:base:pad - GPIO community and pad of the touchpad interrupt line */
+static ULONG          g_gpio_pad;
+static UCHAR          g_slow;                 /* /S - force standard-speed I2C timing */
 static UCHAR          g_want_inject = 1;      /* default on; /L = log only */
 
 /* every I2C-HID device found while scanning */
@@ -62,6 +66,15 @@ static void hal_udelay(void *c, u32 us)
       us -= 30000UL;
    }
    dd_iodelay((USHORT)us);
+}
+
+static ULONG decval(const char *p)
+{
+   ULONG v = 0;
+
+   while (*p >= '0' && *p <= '9')
+      v = v * 10 + (ULONG)(*p++ - '0');
+   return v;
 }
 
 static ULONG hexval(const char *p)
@@ -116,6 +129,18 @@ void tp_parse_args(const char *p)
    if (!p)
       return;
    for (; *p; p++) {
+      if (*p == '/' && (p[1] & 0xDF) == 'G' && (p[2] & 0xDF) == 'P' && (p[3] & 0xDF) == 'I' && (p[4] & 0xDF) == 'O' && p[5] == ':') {
+         const char *q = p + 6;
+
+         g_gpio_base = hexval(q);
+         while (*q && *q != ':') q++;
+         if (*q == ':')
+            g_gpio_pad = decval(q + 1);
+      }
+      if (*p == '/' && (p[1] | 0x20) == 's' && p[2] != ':')
+         g_slow = 1;
+      if (*p == '/' && (p[1] & 0xDF) == 'B' && (p[2] & 0xDF) == 'A' && (p[3] & 0xDF) == 'R' && p[4] == ':')
+         g_bar_base = hexval(p + 5);
       if (*p == '/' && (p[1] | 0x20) == 'l' && p[2] != ':')
          g_want_inject = 0;
       if (*p == '/' && (p[1] | 0x20) == 'p' && p[2] == '2')
@@ -220,8 +245,10 @@ static int try_hid(USHORT ctl, UCHAR addr)
 }
 
 /* Probe one controller; records every I2C-HID device. The BAR is always unmapped again. Returns the number found here. */
-static int try_ctl(const PCIDEV *d, int sweep)
+static int try_ctl(const PCIDEV *dsrc, int sweep)
 {
+   PCIDEV dcopy = *dsrc;
+   const PCIDEV *d = &dcopy;
    USHORT cmd = pci_get_cmd(d->bdf);
    int    rc, found = 0;
    u32    a, b, c, e;
@@ -230,13 +257,24 @@ static int try_ctl(const PCIDEV *d, int sweep)
 
    lstr("controller 8086:"); lh16(d->dev); lstr(" at "); lbdf(d->bdf); lstr("  BAR0="); lh32(d->bar0);
    lstr(sweep ? "  (full address sweep)" : "  (DSDT addresses)"); lnl();
+   if (!dcopy.bar0 && g_bar_base) {
+      int ar = pci_assign_bar0(&dcopy, g_bar_base);
+
+      lstr("  BAR0 unassigned: assigning "); lh32(g_bar_base); lstr(ar ? " FAILED" : " ok"); lnl();
+      g_bar_base += LPSS_BAR_LEN;
+   }
    pci_enable(d);
+   if (!d->bar0) {
+      lstr("  BAR0 is unassigned; add /BAR:xxxxxxxx (a free 4 KB-aligned address below 4 GB) to the DEVICE= line"); lnl();
+      pci_set_cmd(d->bdf, cmd);
+      return 0;
+   }
    if (bar_map(d->bar0, LPSS_BAR_LEN)) {
       lstr("  BAR0 map failed"); lnl();
       pci_set_cmd(d->bdf, cmd);
       return 0;
    }
-   g_hal.rd = hal_rd; g_hal.wr = hal_wr; g_hal.udelay = hal_udelay; g_hal.ctx = 0; g_hal.abrt_src = 0;
+   g_hal.rd = hal_rd; g_hal.wr = hal_wr; g_hal.udelay = hal_udelay; g_hal.ctx = 0; g_hal.abrt_src = 0; g_hal.slow = g_slow;
    rc = dw_init(&g_hal);
    lstr("  dw_init rc="); lh8((UCHAR)rc); lstr("  COMP_TYPE="); lh32(mmio_rd(DW_IC_COMP_TYPE));
    lstr("  VER="); lh32(mmio_rd(DW_IC_COMP_VERSION)); lstr("  PARAM1="); lh32(mmio_rd(DW_IC_COMP_PARAM_1));
@@ -344,6 +382,8 @@ static void scan_all(int sweep)
 struct act {
    UCHAR            used, is_screen, have_touch, have_mouse, inject;
    volatile UCHAR  *va;
+   volatile UCHAR  *gpio;                       /* mapped GPIO community (pad gating), or 0 */
+   ULONG            gpio_off;
    struct hal       hal;
    struct hid_dev   hid;
    struct hp_layout layout;
@@ -375,7 +415,7 @@ static int activate(struct act *a, USHORT i, int init_ctl)
    a->va = bar_map2(d.bar0, LPSS_BAR_LEN);
    if (!a->va)
       return -2;
-   a->hal.rd = ahal_rd; a->hal.wr = ahal_wr; a->hal.udelay = hal_udelay; a->hal.ctx = (void *)a->va; a->hal.abrt_src = 0;
+   a->hal.rd = ahal_rd; a->hal.wr = ahal_wr; a->hal.udelay = hal_udelay; a->hal.ctx = (void *)a->va; a->hal.abrt_src = 0; a->hal.slow = g_slow;
    if (init_ctl && dw_init(&a->hal))
       return -3;
    rc = hid_open(&a->hid, &a->hal, g_fd[i].addr, g_fd[i].reg);
@@ -490,6 +530,26 @@ void tp_start(void)
       }
    }
 
+   if (g_act[0].used && g_gpio_base) {
+      /* PADCFG offset: PADBAR (community register 0Ch) + pad * 16.  Reports are read only while the pad's RX state is low, the
+       * way the line behaves when the device has a report ready (active low); blind reads return stale duplicates on some pads. */
+      volatile UCHAR *g = bar_map2(g_gpio_base & 0xFFFFF000UL, 0x2000UL);
+
+      if (g) {
+         ULONG padbar = *(volatile ULONG *)(g + 0x0C) & 0xFFFFUL;
+         ULONG off = padbar + g_gpio_pad * 16UL;
+
+         lstr("GPIO community "); lh32(g_gpio_base); lstr(" REVID "); lh32(*(volatile ULONG *)g); lstr(" PADBAR "); lh16((USHORT)padbar);
+         lstr(" pad "); lh16((USHORT)g_gpio_pad); lstr(" DW0 "); lh32(*(volatile ULONG *)(g + off)); lnl();
+         if (off + 8 > 0x2000UL) {
+            lstr("GPIO pad outside the mapped range; ignoring /GPIO"); lnl();
+         } else {
+            g_act[0].gpio = g; g_act[0].gpio_off = off;
+         }
+      } else {
+         lstr("GPIO map failed; ignoring /GPIO"); lnl();
+      }
+   }
    if (g_want_inject && (g_act[0].used || g_act[1].used)) {
       rc = mou_attach();
       lstr("MOUSE$ attach rc="); lh8((UCHAR)(rc & 0xFF)); lnl();
@@ -653,6 +713,8 @@ static void poll_one(struct act *a)
       if (g_is0) g_ispolls++;
    }
    for (drained = 0; drained < 16; drained++) {
+      if (a->gpio && (*(volatile ULONG *)(a->gpio + a->gpio_off) & 2UL))
+         break;                                 /* interrupt line high: no report waiting */
       n = next_report(a, rep, (USHORT)sizeof rep);
       if (n <= 0)
          break;

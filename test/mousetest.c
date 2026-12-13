@@ -3,6 +3,7 @@
 #include "../core/mouse.h"
 #include "../core/touch.h"
 #include "alps_desc.h"
+#include "elan_desc.h"
 
 static struct hp_layout L;
 static int fails;
@@ -26,6 +27,20 @@ int main(void)
     CHECK(mouse_decode(&m, r2, 6, &ev) && ev.dx == -1 && ev.dy == -9, "dx=-1 dy=-9 (sign extension)");
     CHECK(mouse_decode(&m, r3, 6, &ev) && ev.buttons == 5 && ev.wheel == -1, "left+middle, wheel -1");
     CHECK(mouse_decode(&m, r4, 6, &ev) == 0, "report ID 8 is not the mouse report");
+
+    /* ELAN0788 04F3:321A (HP Victus 15, from the ELANTP driver logs): mouse mode report ID 1 */
+    CHECK(hp_parse(elan_desc, (u16)sizeof elan_desc, &L) == 0, "ELAN descriptor parses");
+    CHECK(mouse_bind(&m, &L) == 0 && m.rid == 1, "ELAN mouse layout bound, report ID 1");
+    CHECK(m.btn[0] >= 0 && m.btn[1] >= 0, "ELAN buttons");
+    {
+        u8 e1[4] = {0x01, 0x01, 0xFB, 0x03};
+        CHECK(mouse_decode(&m, e1, 4, &ev) && ev.buttons == 1 && ev.dx == -5 && ev.dy == 3, "ELAN report: left, dx=-5 dy=3");
+    }
+    {
+        struct touch_dev t;
+        CHECK(touch_bind(&t, &L, 5) == 0, "ELAN touchpad (PTP) collection also binds");
+        printf("      PTP rid %u, %u finger slots, extents %ldx%ld\n", t.rid, t.nf, t.xmax, t.ymax);
+    }
     printf(fails ? "TESTS FAILED\n" : "ALL TESTS PASSED\n");
     return fails != 0;
 }

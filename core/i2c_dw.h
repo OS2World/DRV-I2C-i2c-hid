@@ -9,6 +9,7 @@ struct hal {
     void (*wr)(void *ctx, u16 off, u32 val);
     void (*udelay)(void *ctx, u32 us);
     void *ctx;
+    u8   slow;         /* 1 = force standard-speed timing (1000/1200) regardless of what the firmware left */
     u32  abrt_src;     /* IC_TX_ABRT_SOURCE captured at the last abort (bit0 = address NAK, bit3 = data NAK) */
 };
 
@@ -42,7 +43,7 @@ struct hal {
 
 /* Intel LPSS private block (BAR0 + 0x200). */
 #define LPSS_PRIV_RESETS     0x204
-#define LPSS_RESETS_RELEASE  0x03UL
+#define LPSS_RESETS_RELEASE  0x07UL   /* FUNC | IDMA, as the Linux driver writes; 3 alone was enough on Sunrise Point */
 
 /* Take controller out of LPSS reset, verify it is a DW core, configure for
  * 7-bit fast-mode master. SCL timing counts are left as firmware set them

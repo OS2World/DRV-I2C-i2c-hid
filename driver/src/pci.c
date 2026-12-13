@@ -55,6 +55,7 @@ static void fill(USHORT bdf, ULONG id, PCIDEV *o)
          o->bar0 = 0;
       }
    }
+   o->bar64 = (UCHAR)((r & 0x07) == 0x04);
    r = cfg_rd(bdf, 0x3C);
    o->irq_line = (UCHAR)(r & 0xFF);
    o->irq_pin  = (UCHAR)((r >> 8) & 0xFF);
@@ -142,6 +143,25 @@ int pci_find(USHORT ven, USHORT dev, PCIDEV *out)
 
    a.ven = ven; a.dev = dev; a.out = out;
    return scan(v_find, &a) ? 0 : -1;
+}
+
+/* Gives a controller whose firmware left BAR0 unassigned (0, or above 4 GB) a 32-bit address; memory decoding is switched off while
+ * the BAR is written. The caller picks an address that is free in the machine's memory map. Returns 0 when the BAR reads back. */
+int pci_assign_bar0(PCIDEV *d, ULONG addr)
+{
+   ULONG cmd = cfg_rd(d->bdf, 0x04) & 0xFFFFUL;
+   ULONG r;
+
+   cfg_wr(d->bdf, 0x04, cmd & ~(ULONG)PCI_CMD_MEM);
+   cfg_wr(d->bdf, 0x10, addr & 0xFFFFF000UL);
+   if (d->bar64)
+      cfg_wr(d->bdf, 0x14, 0UL);
+   cfg_wr(d->bdf, 0x04, cmd);
+   r = cfg_rd(d->bdf, 0x10) & 0xFFFFFFF0UL;
+   if (r != (addr & 0xFFFFF000UL))
+      return -1;
+   d->bar0 = r;
+   return 0;
 }
 
 /* ---- one pass: every Intel device whose ID is in a table ----------------------------- */

@@ -38,8 +38,23 @@ int dw_init(struct hal *h)
     if (rd(h, DW_IC_COMP_TYPE) != DW_COMP_TYPE_MAGIC) return DW_E_NODEV;
     rc = set_enabled(h, 0);
     if (rc) return rc;
-    /* master | fast speed (2<<1) | restart enable | slave disable */
-    wr(h, DW_IC_CON, 0x01UL | (2UL << 1) | 0x20UL | 0x40UL);
+    /* Use the fast-mode (400 kHz) counts the firmware programmed if they look sane for a 60..800 MHz input clock; otherwise
+     * (the controller was never initialised, e.g. HP Victus / Alder Lake) fall back to standard mode with counts that are
+     * safe for any clock from 100 to 216 MHz (about 45..98 kHz). */
+    {
+        u32 fh = rd(h, DW_IC_FS_SCL_HCNT), fl = rd(h, DW_IC_FS_SCL_LCNT);
+        int sane = fh >= 8 && fl >= 8 && fh + fl >= 150 && fh + fl <= 1000;
+
+        if (h->slow || !sane) {
+            wr(h, DW_IC_SS_SCL_HCNT, 1000);
+            wr(h, DW_IC_SS_SCL_LCNT, 1200);
+            /* master | standard speed (1<<1) | restart enable | slave disable */
+            wr(h, DW_IC_CON, 0x01UL | (1UL << 1) | 0x20UL | 0x40UL);
+        } else {
+            /* master | fast speed (2<<1) | restart enable | slave disable */
+            wr(h, DW_IC_CON, 0x01UL | (2UL << 1) | 0x20UL | 0x40UL);
+        }
+    }
     wr(h, DW_IC_INTR_MASK, 0);
     return DW_OK;
 }
